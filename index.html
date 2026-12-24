@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pengolahan Citra Digital – Pemulihan Citra</title>
+<style>
+body{font-family:system-ui,sans-serif;margin:0;background:#f4f5f7;color:#222}
+header{background:#1f3a5f;color:#fff;padding:12px 20px}
+main{display:grid;grid-template-columns:300px 1fr;gap:16px;padding:16px}
+aside,section{background:#fff;border-radius:8px;padding:14px;box-shadow:0 1px 3px #0002}
+label{display:block;font-size:13px;margin:8px 0 2px}
+select,input{width:100%;box-sizing:border-box;padding:6px}
+button{padding:8px 12px;margin:6px 4px 0 0;border:0;border-radius:6px;background:#1f3a5f;color:#fff;cursor:pointer}
+button.alt{background:#777}
+.canvases{display:flex;flex-wrap:wrap;gap:12px}
+.canvases figure{margin:0;flex:1 1 300px}
+canvas{max-width:100%;border:1px solid #ccc;background:#eee}
+#desc{font-size:14px;background:#eef3fa;padding:8px;border-radius:6px;min-height:40px;margin-top:8px}
+.hint{font-size:12px;color:#666}
+@media(max-width:800px){main{grid-template-columns:1fr}}
+</style></head><body>
+<header><b>Aplikasi Pengolahan Citra Digital</b> — Fitur pilihan: Pemulihan Citra (NPM akhir 9)</header>
+<main>
+<aside>
+<label>Gambar utama</label><input type="file" id="fA" accept="image/*">
+<label>Gambar kedua / referensi (untuk operasi A–B dan histogram matching)</label><input type="file" id="fB" accept="image/*">
+<label>Kelompok dan operasi</label><select id="op"></select>
+<div id="desc"></div>
+<div id="params"></div>
+<button id="run">Terapkan</button><button class="alt" id="reset">Reset</button><button class="alt" id="dl">Unduh hasil</button>
+<p class="hint">Hasil operasi menjadi sumber untuk operasi berikutnya (chaining). Contoh pemulihan: terapkan Salt-and-Pepper, lalu Median Filter.</p>
+</aside>
+<div>
+<section><div class="canvases">
+<figure><figcaption>Asli</figcaption><canvas id="cA"></canvas></figure>
+<figure><figcaption>Hasil</figcaption><canvas id="cR"></canvas></figure>
+</div></section>
+<section><b>Histogram hasil</b> <span class="hint">Merah, hijau, biru: histogram RGB ternormalisasi (p = jumlah piksel / total). Hitam: grayscale.</span><canvas id="cH" width="600" height="200"></canvas></section>
+</div></main>
+<script>
+const $=id=>document.getElementById(id);
+const cl=v=>v<0?0:v>255?255:Math.round(v);
+const pix=(im,f)=>{const d=im.data,o=new ImageData(im.width,im.height),od=o.data;for(let i=0;i<d.length;i+=4){const r=f(d[i],d[i+1],d[i+2],i);od[i]=r[0];od[i+1]=r[1];od[i+2]=r[2];od[i+3]=255;}return o;};
+const gArr=im=>{const d=im.data,n=im.width*im.height,g=new Float32Array(n);for(let i=0;i<n;i++){const k=i*4;g[i]=.299*d[k]+.587*d[k+1]+.114*d[k+2];}return g;};
+const ab=fn=>(im,p,B)=>pix(im,(r,g,b,i)=>[r,g,b].map((v,k)=>cl(fn(v,B.data[i+k]))));
+const hsv=(r,g,b)=>{r/=255;g/=255;b/=255;const M=Math.max(r,g,b),m=Math.min(r,g,b),C=M-m;let h=0;if(C){if(M===r)h=((g-b)/C)%6;else if(M===g)h=(b-r)/C+2;else h=(r-g)/C+4;h*=60;if(h<0)h+=360;}return[h,M?C/M:0,M];};
+const ycc=(r,g,b)=>[.299*r+.587*g+.114*b,128-.168736*r-.331264*g+.5*b,128+.5*r-.418688*g-.081312*b];
+const thrG=(im,p)=>pix(im,(r,g,b)=>{const v=(.299*r+.587*g+.114*b)>=p[0]?255:0;return[v,v,v];});
+const adaptive=(im,p)=>{const W=im.width,H=im.height,g=gArr(im),r=Math.max(1,p[0]|0),C=p[1],o=new ImageData(W,H),od=o.data;for(let y=0;y<H;y++)for(let x=0;x<W;x++){let s=0,n=0;for(let dy=-r;dy<=r;dy++)for(let dx=-r;dx<=r;dx++){const yy=y+dy,xx=x+dx;if(yy>=0&&yy<H&&xx>=0&&xx<W){s+=g[yy*W+xx];n++;}}const k=(y*W+x)*4,v=g[y*W+x]>s/n-C?255:0;od[k]=od[k+1]=od[k+2]=v;od[k+3]=255;}return o;};
+const stretch=im=>{const d=im.data;let mn=255,mx=0;for(let i=0;i<d.length;i+=4)for(let k=0;k<3;k++){mn=Math.min(mn,d[i+k]);mx=Math.max(mx,d[i+k]);}const s=mx>mn?255/(mx-mn):1;return pix(im,(r,g,b)=>[r,g,b].map(v=>cl((v-mn)*s)));};
+const chHist=(im,k)=>{const h=new Array(256).fill(0),d=im.data;for(let i=k;i<d.length;i+=4)h[d[i]]++;return h;};
+const cdf=h=>{const t=h.reduce((a,b)=>a+b,0)||1,c=[];let s=0;for(let i=0;i<256;i++){s+=h[i];c.push(s/t);}return c;};
+const match=(im,p,B)=>{const LUT=[0,1,2].map(k=>{const cs=cdf(chHist(im,k)),cr=cdf(chHist(B,k)),L=new Uint8Array(256);let j=0;for(let i=0;i<256;i++){while(j<255&&cr[j]<cs[i])j++;L[i]=j;}return L;});return pix(im,(r,g,b)=>[0,1,2].map(k=>LUT[k][[r,g,b][k]]));};
+const warp=(im,m)=>{const W=im.width,H=im.height,d=im.data,o=new ImageData(W,H),od=o.data;for(let y=0;y<H;y++)for(let x=0;x<W;x++){const [sx,sy]=m(x,y),X=Math.round(sx),Y=Math.round(sy),k=(y*W+x)*4;if(X>=0&&X<W&&Y>=0&&Y<H){const s=(Y*W+X)*4;od[k]=d[s];od[k+1]=d[s+1];od[k+2]=d[s+2];}od[k+3]=255;}return o;};
+const median=(im,p)=>{const W=im.width,H=im.height,d=im.data,o=new ImageData(W,H),od=o.data,r=Math.max(0,p[0]|0),arr=[];for(let y=0;y<H;y++)for(let x=0;x<W;x++){for(let k=0;k<3;k++){arr.length=0;for(let dy=-r;dy<=r;dy++)for(let dx=-r;dx<=r;dx++){const yy=Math.min(H-1,Math.max(0,y+dy)),xx=Math.min(W-1,Math.max(0,x+dx));arr.push(d[(yy*W+xx)*4+k]);}arr.sort((a,b)=>a-b);od[(y*W+x)*4+k]=arr[arr.length>>1];}od[(y*W+x)*4+3]=255;}return o;};
+
+const OPS=[
+{g:'Konversi Warna',id:'gray',n:'RGB ke Grayscale',d:'Y = 0,299R + 0,587G + 0,114B. Bobot luminansi ini mengikuti sensitivitas mata manusia.',p:[],f:im=>pix(im,(r,g,b)=>{const y=cl(.299*r+.587*g+.114*b);return[y,y,y];})},
+{g:'Konversi Warna',id:'bin',n:'RGB ke Biner (Thresholding)',d:'Diubah ke grayscale, lalu piksel ≥ T menjadi putih (255) dan selainnya hitam (0).',p:[['Ambang T',128]],f:thrG},
+...['H','S','V'].map((k,j)=>({g:'Konversi Warna',id:'hsv'+k,n:'RGB ke HSV, kanal '+k,d:'RGB dikonversi ke HSV (H 0–360°, S dan V 0–1). Kanal '+k+' ditampilkan sebagai citra keabuan.',p:[],f:im=>pix(im,(r,g,b)=>{const q=hsv(r,g,b),v=cl(j===0?q[0]/360*255:q[j]*255);return[v,v,v];})})),
+...['Y','Cb','Cr'].map((k,j)=>({g:'Konversi Warna',id:'ycc'+k,n:'RGB ke YCbCr, kanal '+k,d:'Y = luminansi, Cb dan Cr = komponen krominansi (biru dan merah) dengan offset 128. Kanal '+k+' ditampilkan sebagai citra keabuan.',p:[],f:im=>pix(im,(r,g,b)=>{const v=cl(ycc(r,g,b)[j]);return[v,v,v];})})),
+{g:'Operasi Piksel – Aritmetika',id:'add',n:'Penjumlahan (A + B)',d:'Tiap kanal C = clamp(A + B). Dipakai untuk menambah kecerahan atau menggabungkan citra.',b:1,f:ab((a,b)=>a+b)},
+{g:'Operasi Piksel – Aritmetika',id:'sub',n:'Pengurangan (A − B)',d:'C = clamp(A − B). Menyorot perbedaan antara dua citra, misalnya deteksi perubahan.',b:1,f:ab((a,b)=>a-b)},
+{g:'Operasi Piksel – Aritmetika',id:'mul',n:'Perkalian (A × B)',d:'C = A × B / 255, dinormalisasi agar tetap dalam rentang 0–255.',b:1,f:ab((a,b)=>a*b/255)},
+{g:'Operasi Piksel – Aritmetika',id:'div',n:'Pembagian (A ÷ B)',d:'C = A × 255 / (B + 1). Nilai +1 mencegah pembagian dengan nol.',b:1,f:ab((a,b)=>a*255/(b+1))},
+{g:'Operasi Piksel – Logika',id:'and',n:'AND',d:'Bitwise AND per kanal. Bit hasil bernilai 1 hanya jika kedua citra bernilai 1. Sering dipakai sebagai masker.',b:1,f:ab((a,b)=>a&b)},
+{g:'Operasi Piksel – Logika',id:'or',n:'OR',d:'Bitwise OR per kanal. Bit hasil bernilai 1 jika salah satu citra bernilai 1.',b:1,f:ab((a,b)=>a|b)},
+{g:'Operasi Piksel – Logika',id:'xor',n:'XOR',d:'Bitwise XOR per kanal. Bit hasil bernilai 1 jika kedua citra berbeda.',b:1,f:ab((a,b)=>a^b)},
+{g:'Operasi Piksel – Logika',id:'not',n:'NOT',d:'Bitwise NOT: C = 255 − A, yaitu membalik setiap bit.',p:[],f:im=>pix(im,(r,g,b)=>[255-r,255-g,255-b])},
+{g:'Operasi Piksel – Intensitas',id:'bright',n:'Brightness',d:'C = clamp(A + nilai). Nilai positif mencerahkan dan negatif menggelapkan.',p:[['Nilai tambah',40]],f:(im,p)=>pix(im,(r,g,b)=>[r,g,b].map(v=>cl(v+p[0])))},
+{g:'Operasi Piksel – Intensitas',id:'contrast',n:'Contrast',d:'C = clamp(faktor × (A − 128) + 128). Faktor di atas 1 memperbesar kontras.',p:[['Faktor kontras',1.5]],f:(im,p)=>pix(im,(r,g,b)=>[r,g,b].map(v=>cl(p[0]*(v-128)+128)))},
+{g:'Operasi Piksel – Intensitas',id:'neg',n:'Image Negative',d:'C = 255 − A. Intensitas dibalik, cocok untuk citra sinar-X.',p:[],f:im=>pix(im,(r,g,b)=>[255-r,255-g,255-b])},
+{g:'Operasi Ambang',id:'thrg',n:'Global Thresholding',d:'Satu ambang T untuk seluruh citra. Cocok jika pencahayaan merata.',p:[['Ambang T',128]],f:thrG},
+{g:'Operasi Ambang',id:'adp',n:'Adaptive Thresholding (mean)',d:'Ambang tiap piksel = rata-rata lokal pada window (2r+1)×(2r+1) dikurangi C. Tahan terhadap pencahayaan tidak merata.',p:[['Radius r',7],['Konstanta C',5]],f:adaptive},
+{g:'Histogram',id:'stretch',n:'Histogram Stretching',d:'Rentang intensitas [min, max] dipetakan ke [0, 255]: C = (A − min) × 255 / (max − min). Kontras naik.',p:[],f:stretch},
+{g:'Histogram',id:'match',n:'Histogram Matching (Specification)',d:'CDF citra utama dipetakan agar menyerupai CDF citra referensi B, per kanal, lewat tabel LUT.',b:1,f:match},
+{g:'Transformasi Geometri',id:'trans',n:'Translasi',d:'Pergeseran piksel sejauh dx dan dy: C(x,y) = A(x−dx, y−dy).',p:[['dx (px)',50],['dy (px)',30]],f:(im,p)=>warp(im,(x,y)=>[x-p[0],y-p[1]])},
+{g:'Transformasi Geometri',id:'rot',n:'Rotasi',d:'Rotasi terhadap pusat citra. Dihitung dengan pemetaan balik (inverse mapping) dan interpolasi nearest neighbor.',p:[['Sudut (°)',30]],f:(im,p)=>{const t=p[0]*Math.PI/180,c=Math.cos(t),s=Math.sin(t),cx=im.width/2,cy=im.height/2;return warp(im,(x,y)=>{const dx=x-cx,dy=y-cy;return[cx+dx*c+dy*s,cy-dx*s+dy*c];});}},
+{g:'Transformasi Geometri',id:'scale',n:'Scaling',d:'Perbesaran atau pengecilan terhadap pusat. Faktor > 1 memperbesar. Kanvas tetap ukuran semula.',p:[['Faktor skala',1.5]],f:(im,p)=>{const s=p[0]||1,cx=im.width/2,cy=im.height/2;return warp(im,(x,y)=>[cx+(x-cx)/s,cy+(y-cy)/s]);}},
+{g:'Transformasi Geometri',id:'fh',n:'Flipping Horizontal',d:'Cermin kiri-kanan: C(x,y) = A(W−1−x, y).',p:[],f:im=>warp(im,(x,y)=>[im.width-1-x,y])},
+{g:'Transformasi Geometri',id:'fv',n:'Flipping Vertikal',d:'Cermin atas-bawah: C(x,y) = A(x, H−1−y).',p:[],f:im=>warp(im,(x,y)=>[x,im.height-1-y])},
+{g:'Pemulihan Citra (NPM 9)',id:'sp',n:'Degradasi: Salt-and-Pepper Noise',d:'Model degradasi impulsif. Sebagian piksel diganti hitam (pepper) atau putih (salt) secara acak. Densitas = persentase piksel yang rusak.',p:[['Densitas (%)',10]],f:(im,p)=>{const q=p[0]/100;return pix(im,(r,g,b)=>{const u=Math.random();if(u<q/2)return[0,0,0];if(u<q)return[255,255,255];return[r,g,b];});}},
+{g:'Pemulihan Citra (NPM 9)',id:'median',n:'Restorasi: Median Filter',d:'Tiap piksel diganti median window (2r+1)×(2r+1). Median mengabaikan nilai ekstrem sehingga noise S&P hilang, sementara tepi tetap tajam. Metode ini dipilih karena cocok untuk noise impulsif.',p:[['Radius r',1]],f:median}
+];
+
+let orig=null,cur=null,refB=null;
+const sel=$('op');let og=null,gname='';
+OPS.forEach(o=>{if(o.g!==gname){gname=o.g;og=document.createElement('optgroup');og.label=gname;sel.appendChild(og);}const e=document.createElement('option');e.value=o.id;e.textContent=o.n;og.appendChild(e);});
+
+function setOp(){const o=OPS.find(x=>x.id===sel.value);$('desc').textContent=o.d+(o.b?' (butuh gambar kedua)':'');$('params').innerHTML=o.p.map(q=>`<label>${q[0]}</label><input type="number" step="any" value="${q[1]}">`).join('');}
+sel.onchange=setOp;
+
+function toImg(src){const s=Math.min(1,800/src.naturalWidth),c=document.createElement('canvas');c.width=Math.round(src.naturalWidth*s);c.height=Math.round(src.naturalHeight*s);const x=c.getContext('2d');x.drawImage(src,0,0,c.width,c.height);return x.getImageData(0,0,c.width,c.height);}
+function load(file,cb){const img=new Image();img.onload=()=>cb(toImg(img));img.src=URL.createObjectURL(file);}
+function resizeTo(im,w,h){if(im.width===w&&im.height===h)return im;const t=document.createElement('canvas');t.width=im.width;t.height=im.height;t.getContext('2d').putImageData(im,0,0);const c=document.createElement('canvas');c.width=w;c.height=h;const x=c.getContext('2d');x.drawImage(t,0,0,w,h);return x.getImageData(0,0,w,h);}
+function put(c,im){c.width=im.width;c.height=im.height;c.getContext('2d').putImageData(im,0,0);}
+
+function drawHist(im){const c=$('cH'),x=c.getContext('2d');x.clearRect(0,0,c.width,c.height);const N=im.width*im.height,cols=['#e33','#3a3','#38f'],hs=[0,1,2].map(k=>chHist(im,k)),gh=new Array(256).fill(0),d=im.data;for(let i=0;i<d.length;i+=4)gh[cl(.299*d[i]+.587*d[i+1]+.114*d[i+2])]++;let mx=0;[...hs,gh].forEach(h=>h.forEach(v=>mx=Math.max(mx,v/N)));const pl=(h,col)=>{x.beginPath();x.strokeStyle=col;h.forEach((v,i)=>{const X=i/255*c.width,Y=c.height-(v/N)/(mx||1)*(c.height-10);i?x.lineTo(X,Y):x.moveTo(X,Y);});x.stroke();};hs.forEach((h,k)=>pl(h,cols[k]));pl(gh,'#000');}
+function refresh(){if(orig)put($('cA'),orig);if(cur){put($('cR'),cur);drawHist(cur);}}
+
+$('fA').onchange=e=>{if(e.target.files[0])load(e.target.files[0],im=>{orig=im;cur=im;refresh();});};
+$('fB').onchange=e=>{if(e.target.files[0])load(e.target.files[0],im=>{refB=im;});};
+$('run').onclick=()=>{
+  if(!cur)return alert('Unggah gambar utama terlebih dahulu.');
+  const o=OPS.find(x=>x.id===sel.value);
+  if(o.b&&!refB)return alert('Operasi ini membutuhkan gambar kedua.');
+  const p=[...document.querySelectorAll('#params input')].map(i=>parseFloat(i.value));
+  const B=o.b?resizeTo(refB,cur.width,cur.height):null;
+  cur=o.f(cur,p,B);refresh();
+};
+$('reset').onclick=()=>{if(orig){cur=orig;refresh();}};
+$('dl').onclick=()=>{if(!cur)return;const a=document.createElement('a');a.download='hasil.png';a.href=$('cR').toDataURL();a.click();};
+setOp();
+</script>
+</body></html>
